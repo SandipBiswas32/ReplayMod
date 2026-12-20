@@ -13,6 +13,9 @@ import com.replaymod.recording.Setting;
 import com.replaymod.recording.gui.GuiSavingReplay;
 import com.replaymod.recording.handler.ConnectionEventHandler;
 import com.replaymod.replaystudio.PacketData;
+import com.replaymod.replaystudio.filter.SquashFilter;
+import com.replaymod.replaystudio.filter.StreamFilter;
+import com.replaymod.replaystudio.stream.IteratorStream;
 import com.replaymod.replaystudio.data.Marker;
 import com.replaymod.replaystudio.io.ReplayOutputStream;
 import com.replaymod.replaystudio.lib.viaversion.api.protocol.packet.State;
@@ -81,6 +84,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -97,7 +102,6 @@ import static com.replaymod.replaystudio.util.Utils.writeInt;
 
 //#if MC>=11904
 //$$ import net.minecraft.network.PacketBundleHandler;
-//$$ import java.util.ArrayList;
 //#endif
 
 @ChannelHandler.Sharable // so we can re-order it
@@ -137,6 +141,17 @@ public class PacketListener extends ChannelInboundHandlerAdapter {
      */
     private final AtomicInteger lastSaveMetaDataId = new AtomicInteger();
 
+    /**
+     * Rolling buffer ("instant replay"). If the window is &gt; 0, packets are not written to the replay file right
+     * away. Instead they are kept in {@link #rollingBuffer} and once they are older than the window, they are squashed
+     * into {@link #rollingSquash} (which tracks the world state at the start of the window, so the final replay is
+     * still playable). When recording ends, the squashed state followed by the remaining packets is written out.
+     */
+    private final long rollingWindowMs;
+    private final Object rollingLock = new Object();
+    private final ArrayDeque<PacketData> rollingBuffer = new ArrayDeque<>();
+    private SquashFilter rollingSquash;
+
     public PacketListener(ReplayMod core, Channel channel, Path outputPath, ReplayFile replayFile, ReplayMetaData metaData) throws IOException {
         this.core = core;
         this.channel = channel;
@@ -146,6 +161,12 @@ public class PacketListener extends ChannelInboundHandlerAdapter {
         this.resourcePackRecorder = new ResourcePackRecorder(replayFile);
         this.packetOutputStream = replayFile.writePacketData();
         this.startTime = metaData.getDate();
+
+        int rollingMinutes = ReplayMod.isMinimalMode() ? 0 : core.getSettingsRegistry().get(Setting.ROLLING_BUFFER_MINUTES);
+        this.rollingWindowMs = Math.max(0, rollingMinutes) * 60_000L;
+        if (rollingWindowMs > 0) {
+            this.rollingSquash = new SquashFilter(null, null, null);
+        }
 
         saveMetaData();
     }
@@ -221,28 +242,13 @@ public class PacketListener extends ChannelInboundHandlerAdapter {
             int timestamp = (int) (now - startTime - timePassedWhilePaused);
             lastSentPacket = timestamp;
             PacketData packetData = new PacketData(timestamp, packet);
+            if (rollingWindowMs > 0) {
+                addToRollingBuffer(packetData, timestamp);
+                return;
+            }
             saveService.submit(() -> {
                 try {
-                    if (ReplayMod.isMinimalMode()) {
-                        // Minimal mode, ReplayStudio might not know our packet ids, so we cannot use it
-                        com.github.steveice10.netty.buffer.ByteBuf packetIdBuf = PooledByteBufAllocator.DEFAULT.buffer();
-                        com.github.steveice10.netty.buffer.ByteBuf packetBuf = packetData.getPacket().getBuf();
-                        try {
-                            new ByteBufNetOutput(packetIdBuf).writeVarInt(packetData.getPacket().getId());
-
-                            int packetIdLen = packetIdBuf.readableBytes();
-                            int packetBufLen = packetBuf.readableBytes();
-                            writeInt(packetOutputStream, (int) packetData.getTime());
-                            writeInt(packetOutputStream, packetIdLen + packetBufLen);
-                            packetIdBuf.readBytes(packetOutputStream, packetIdLen);
-                            packetBuf.getBytes(packetBuf.readerIndex(), packetOutputStream, packetBufLen);
-                        } finally {
-                            packetIdBuf.release();
-                            packetBuf.release();
-                        }
-                    } else {
-                        packetOutputStream.write(packetData);
-                    }
+                    writePacket(packetData);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
@@ -252,8 +258,102 @@ public class PacketListener extends ChannelInboundHandlerAdapter {
         }
     }
 
+    private void writePacket(PacketData packetData) throws IOException {
+        if (ReplayMod.isMinimalMode()) {
+            // Minimal mode, ReplayStudio might not know our packet ids, so we cannot use it
+            com.github.steveice10.netty.buffer.ByteBuf packetIdBuf = PooledByteBufAllocator.DEFAULT.buffer();
+            com.github.steveice10.netty.buffer.ByteBuf packetBuf = packetData.getPacket().getBuf();
+            try {
+                new ByteBufNetOutput(packetIdBuf).writeVarInt(packetData.getPacket().getId());
+
+                int packetIdLen = packetIdBuf.readableBytes();
+                int packetBufLen = packetBuf.readableBytes();
+                writeInt(packetOutputStream, (int) packetData.getTime());
+                writeInt(packetOutputStream, packetIdLen + packetBufLen);
+                packetIdBuf.readBytes(packetOutputStream, packetIdLen);
+                packetBuf.getBytes(packetBuf.readerIndex(), packetOutputStream, packetBufLen);
+            } finally {
+                packetIdBuf.release();
+                packetBuf.release();
+            }
+        } else {
+            packetOutputStream.write(packetData);
+        }
+    }
+
+    private void addToRollingBuffer(PacketData packetData, long now) {
+        synchronized (rollingLock) {
+            if (rollingSquash == null) {
+                packetData.release(); // already finished
+                return;
+            }
+            rollingBuffer.addLast(packetData);
+            long cutoff = now - rollingWindowMs;
+            PacketData first;
+            while ((first = rollingBuffer.peekFirst()) != null && first.getTime() < cutoff) {
+                rollingBuffer.pollFirst();
+                try {
+                    rollingSquash.onPacket(null, first);
+                } catch (Exception e) {
+                    logger.error("Squashing packet for rolling buffer:", e);
+                }
+                first.release();
+            }
+        }
+    }
+
+    /**
+     * Writes the rolling buffer (squashed world state followed by the last few minutes of packets) to the packet
+     * output stream and shifts markers and metadata accordingly. Must be called at most once, before the stream is
+     * closed.
+     */
+    private void flushRollingBuffer() {
+        if (rollingWindowMs <= 0) {
+            return;
+        }
+        saveService.submit(() -> {
+            synchronized (rollingLock) {
+                if (rollingSquash == null) {
+                    return;
+                }
+                try {
+                    long cutoff = Math.max(0, lastSentPacket - rollingWindowMs);
+                    List<PacketData> state = new ArrayList<>();
+                    rollingSquash.onEnd(new IteratorStream(state.listIterator(), (StreamFilter) null), cutoff);
+                    for (PacketData data : state) {
+                        writePacket(new PacketData(0, data.getPacket()));
+                    }
+                    for (PacketData data : rollingBuffer) {
+                        writePacket(new PacketData(Math.max(0, data.getTime() - cutoff), data.getPacket()));
+                    }
+                    rollingBuffer.clear();
+                    rollingSquash.release();
+                    rollingSquash = null;
+
+                    metaData.setDate(metaData.getDate() + cutoff);
+                    metaData.setDuration((int) (lastSentPacket - cutoff));
+
+                    synchronized (replayFile) {
+                        Set<Marker> markers = replayFile.getMarkers().or(HashSet::new);
+                        Set<Marker> shifted = new HashSet<>();
+                        for (Marker marker : markers) {
+                            if (marker.getTime() >= cutoff) {
+                                marker.setTime((int) (marker.getTime() - cutoff));
+                                shifted.add(marker);
+                            }
+                        }
+                        replayFile.writeMarkers(shifted);
+                    }
+                } catch (Exception e) {
+                    logger.error("Writing rolling buffer:", e);
+                }
+            }
+        });
+    }
+
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
+        flushRollingBuffer();
         metaData.setDuration((int) lastSentPacket);
         saveMetaData();
 

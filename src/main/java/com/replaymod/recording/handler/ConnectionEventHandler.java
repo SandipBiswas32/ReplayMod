@@ -140,6 +140,11 @@ public class ConnectionEventHandler {
                 autoStart = true;
             }
 
+            if (!ReplayMod.isMinimalMode() && core.getSettingsRegistry().get(Setting.ROLLING_BUFFER_MINUTES) > 0) {
+                // Rolling buffer always records continuously
+                autoStart = true;
+            }
+
             String name = sdf.format(Calendar.getInstance().getTime());
             Path outputPath = Utils.replayNameToPath(core.folders.getRecordingFolder(), name);
             ReplayFile replayFile = core.files.open(outputPath);

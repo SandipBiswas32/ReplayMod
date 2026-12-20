@@ -1,0 +1,25 @@
+name: Build 26.3
+
+on:
+  push:
+    branches: [rolling-buffer]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build ReplayMod for 26.3
+        run: ./gradlew :26.3:bundleJar --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replaymod-26.3
+          path: versions/26.3/build/libs/*.jar
