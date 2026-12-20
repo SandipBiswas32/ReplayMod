@@ -28,6 +28,9 @@ jobs:
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/mojang.gradle <<'GRADLE'
           allprojects {
+              configurations.configureEach {
+                  exclude group: 'org.lwjgl', module: 'lwjgl-freetype'
+              }
               repositories {
                   maven { url = uri("https://libraries.minecraft.net/") }
               }
