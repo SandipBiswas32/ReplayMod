@@ -21,6 +21,16 @@ jobs:
             25
             21
       - uses: gradle/actions/setup-gradle@v4
+      - name: Add Mojang maven repo to all Gradle projects
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mojang.gradle <<'GRADLE'
+          allprojects {
+              repositories {
+                  maven { url = uri("https://libraries.minecraft.net/") }
+              }
+          }
+          GRADLE
       - name: Build ReplayMod for 26.3
         run: ./gradlew :26.3:bundleJar --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
