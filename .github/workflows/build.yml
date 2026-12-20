@@ -1,4 +1,4 @@
-name: Build 26.3
+name: Build 26.2
 
 on:
   push:
@@ -31,20 +31,9 @@ jobs:
               }
           }
           GRADLE
-      - name: Diagnose repositories
-        continue-on-error: true
-        run: |
-          cat > /tmp/diag.gradle <<'GRADLE'
-          gradle.projectsEvaluated {
-              gradle.rootProject.allprojects.findAll { it.name in ['26.2','26.3'] }.each { p ->
-                  println "DIAG ${p.path}: " + p.repositories.collect { (it.name) + ' ' + ((it.hasProperty('url')) ? it.url : '') }
-              }
-          }
-          GRADLE
-          ./gradlew -I /tmp/diag.gradle :26.2:help --no-daemon 2>&1 | grep "DIAG\|FAIL\|wrong" | head -20
-      - name: Build ReplayMod for 26.3
-        run: ./gradlew :26.3:bundleJar --no-daemon --stacktrace
+      - name: Build ReplayMod for 26.2
+        run: ./gradlew :26.2:bundleJar --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: replaymod-26.3
-          path: versions/26.3/build/libs/*.jar
+          name: replaymod-26.2
+          path: versions/26.2/build/libs/*.jar
