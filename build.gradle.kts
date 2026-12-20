@@ -37,6 +37,11 @@ if (platform.isLegacyForge) {
     }
 }
 
+// The Mojang-patched lwjgl-freetype that MC 26.2 depends on cannot be resolved here and is not needed to compile
+configurations.configureEach {
+    exclude(group = "org.lwjgl", module = "lwjgl-freetype")
+}
+
 repositories {
     mavenLocal()
     maven("https://libraries.minecraft.net/")
