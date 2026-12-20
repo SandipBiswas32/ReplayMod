@@ -39,6 +39,7 @@ if (platform.isLegacyForge) {
 
 repositories {
     mavenLocal()
+    maven("https://libraries.minecraft.net/")
     maven("https://repo.spongepowered.org/maven/")
     maven("https://maven.terraformersmc.com/releases/") {
         content {
