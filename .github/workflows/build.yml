@@ -31,6 +31,17 @@ jobs:
               }
           }
           GRADLE
+      - name: Diagnose
+        continue-on-error: true
+        run: |
+          cat > /tmp/diag.gradle <<'GRADLE'
+          gradle.projectsEvaluated {
+              gradle.rootProject.allprojects.findAll { it.name == '26.2' }.each { p ->
+                  println "DIAG repos: " + p.repositories.collect { it.name + ' ' + (it.hasProperty('url') ? it.url : '') }
+              }
+          }
+          GRADLE
+          ./gradlew -I /tmp/diag.gradle :26.2:dependencyInsight --configuration compileClasspath --dependency lwjgl-freetype --no-daemon 2>&1 | grep -v "^$" | grep -A25 "DIAG repos\|lwjgl-freetype" | head -60
       - name: Build ReplayMod for 26.2
         run: ./gradlew :26.2:bundleJar --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
